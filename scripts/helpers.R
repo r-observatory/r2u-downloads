@@ -422,6 +422,51 @@ prev_integrity_core <- function(prev) {
   prev[keys]
 }
 
+# ---------------------------------------------------------------------------
+# data_dictionary: what each table and column means (see dictionary.R)
+# ---------------------------------------------------------------------------
+
+dictionary_warning <- function(e) {
+  cat("::warning::data_dictionary not written: ", conditionMessage(e), "\n", sep = "")
+}
+
+#' Write data_dictionary, the descriptions kept in `csv`, into each database
+#' file of `paths`. A fault is a warning: it must not cost the day.
+describe_files <- function(paths, csv) {
+  tryCatch({
+    rows <- read_dictionary(csv)
+    for (path in paths) {
+      con <- DBI::dbConnect(RSQLite::SQLite(), path)
+      tryCatch(write_dictionary(con, rows), finally = DBI::dbDisconnect(con))
+    }
+  }, error = dictionary_warning)
+  invisible(NULL)
+}
+
+#' Bring data_dictionary up to date in the published summary, on a run that
+#' leaves that file alone otherwise. `download(file, dir)` fetches the published
+#' copy into `out_dir` and returns 0 when it did.
+#'
+#' @return the integrity core of the copy in `out_dir` when it has to go up:
+#'   a description changed, or the manifest `prev` describes another file
+#'   because an earlier publish stopped between the two. Else NULL, with no copy
+#'   left behind. A fault is a warning and NULL.
+describe_published <- function(file, out_dir, download, csv, prev) {
+  path <- file.path(out_dir, file)
+  tryCatch({
+    rows <- read_dictionary(csv)
+    if (!identical(as.integer(download(file, out_dir)), 0L) || !file.exists(path)) {
+      stop(file, " could not be downloaded")
+    }
+    con <- DBI::dbConnect(RSQLite::SQLite(), path)
+    changed <- tryCatch(write_dictionary(con, rows), finally = DBI::dbDisconnect(con))
+    core <- summary_integrity_core(path, complete = TRUE)
+    if (changed || !identical(core$db_sha256, prev$db_sha256)) return(core)
+  }, error = dictionary_warning)
+  unlink(path)
+  NULL
+}
+
 #' Write the manifest object as pretty JSON, preserving nulls and empty arrays.
 #'
 #' `core` (optional) is a named list of TOP-LEVEL fields to merge into the

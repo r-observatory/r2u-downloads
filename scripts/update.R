@@ -35,6 +35,9 @@ suppressPackageStartupMessages({
 if (!exists("clean_aggregate_sql", mode = "function")) {
   source(file.path(.script_dir, "helpers.R"))
 }
+if (!exists("read_dictionary", mode = "function")) {
+  source(file.path(.script_dir, "dictionary.R"))
+}
 
 SOURCE_REPO   <- "eddelbuettel/r2u-logs"
 PUBLISH_REPO  <- "r-observatory/r2u-downloads"
@@ -45,6 +48,8 @@ BIOC_META_DB      <- "bioconductor-metadata.db"
 CRAN_NAMES_FLOOR  <- 15000L
 BIOC_NAMES_FLOOR  <- 1500L
 RECENT_WINDOW <- 400L
+# What each published table and column means.
+DICTIONARY_CSV <- file.path(.script_dir, "..", "dictionary.csv")
 SUMMARY_COLS  <- c("package", "name_display", "repo",
                    "total_30d", "total_90d", "total_365d",
                    "rank_30d", "rank_90d", "rank_365d",
@@ -137,9 +142,11 @@ embed_summary <- function(recent_path, summary_df) {
 #' @param live_floor minimum acceptable size of the CRAN identity table before
 #'   the ledger is trusted (else this run degrades honestly, see below)
 #' @param bioc_floor minimum acceptable size of the Bioc identity table
+#' @param dictionary the dictionary.csv written into the published files
 #' @return list(changed_shards, manifest)
 run_update <- function(io, out_dir, force_full = FALSE, reclassify_only = FALSE,
-                        live_floor = CRAN_NAMES_FLOOR, bioc_floor = BIOC_NAMES_FLOOR) {
+                        live_floor = CRAN_NAMES_FLOOR, bioc_floor = BIOC_NAMES_FLOOR,
+                        dictionary = DICTIONARY_CSV) {
   dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
   manifest_path <- file.path(out_dir, "manifest.json")
 
@@ -228,6 +235,7 @@ run_update <- function(io, out_dir, force_full = FALSE, reclassify_only = FALSE,
     # since the raw daily history was never re-fetched.
     changed_shards <- c("r2u-recent.db", "r2u-summary.db")
     shard_updates  <- list("r2u-recent.db" = coverage(recent_rows))
+    describe_files(file.path(out_dir, changed_shards), dictionary)
 
     # Integrity/completeness core over the finalized summary asset. The summary
     # is a full rebuild over the window shards loaded from the release, whose
@@ -286,11 +294,15 @@ run_update <- function(io, out_dir, force_full = FALSE, reclassify_only = FALSE,
     out$last_checked      <- iso(now)
     out$upstream_head_sha <- head
     out$source_files      <- curr
-    out$changed_shards    <- list()
     out$summary           <- list(affected_years = list(), source_rows_read = 0L)
-    write_manifest(manifest_path, out)
+    # A changed description goes out in the summary, the one file the merge
+    # reads. last_changed stays: it says when the counts changed.
+    core <- describe_published("r2u-summary.db", out_dir, io$release_download, dictionary, prev)
+    changed_shards     <- if (is.null(core)) character(0) else "r2u-summary.db"
+    out$changed_shards <- as.list(changed_shards)
+    write_manifest(manifest_path, out, core = core)
     write_release_notes(file.path(out_dir, "release_notes.md"), out)
-    return(list(changed_shards = character(0), manifest = out))
+    return(list(changed_shards = changed_shards, manifest = out))
   }
 
   curr_paths <- names(curr)
@@ -400,6 +412,13 @@ run_update <- function(io, out_dir, force_full = FALSE, reclassify_only = FALSE,
     shard_updates[["r2u-recent.db"]] <- coverage(recent_rows)
   }
 
+  # What each table and column means, in every file rebuilt above. The files
+  # this run leaves alone are not rewritten for it, but for the summary.
+  describe_files(file.path(out_dir, changed_shards), dictionary)
+  described <- if (!"r2u-summary.db" %in% changed_shards)
+    describe_published("r2u-summary.db", out_dir, io$release_download, dictionary, prev)
+  if (!is.null(described)) changed_shards <- c(changed_shards, "r2u-summary.db")
+
   # 10-11. Manifest (run report + persistent state).
   out <- list(
     tag               = sprintf("v%s", format(now, "%Y%m%d-%H%M%S", tz = "UTC")),
@@ -423,7 +442,9 @@ run_update <- function(io, out_dir, force_full = FALSE, reclassify_only = FALSE,
   # complete = TRUE: the summary is a full rebuild whose 400-day working window
   # fully covers every 365-day summary window (see the reclassify branch note).
   summary_out <- file.path(out_dir, "r2u-summary.db")
-  core <- if ("r2u-summary.db" %in% changed_shards && file.exists(summary_out)) {
+  core <- if (!is.null(described)) {
+    described
+  } else if ("r2u-summary.db" %in% changed_shards && file.exists(summary_out)) {
     summary_integrity_core(summary_out, complete = TRUE)
   } else {
     prev_integrity_core(prev)

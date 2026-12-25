@@ -226,6 +226,10 @@ before it.
 | `trend` | REAL | % change: last 30 days vs prior 30 days (`NULL` when the prior window is empty) |
 | `identity_state` | TEXT | `live` while the package is on CRAN or Bioconductor, `archived` once it has left; `NULL` when the name was not matched |
 
+### `data_dictionary`
+
+What each table and column means. In `r2u-summary.db`, which also goes up again when a description changed, and in every other file from its next rebuild on.
+
 ## How it works
 
 A daily GitHub Actions job compares the per-file blob SHAs of
