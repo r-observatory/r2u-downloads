@@ -19,20 +19,26 @@ release tag (`current`).
 > population on a different mirror** than the
 > [cranlogs](https://cranlogs.r-pkg.org/) numbers in
 > [`r-observatory/cran-downloads`](https://github.com/r-observatory/cran-downloads)
-> and are **not comparable in magnitude**. Data is **complete only through the
-> end of the previous month** (the upstream logs are published ~monthly).
+> and are **not comparable in magnitude**.
+>
+> **New counts arrive once a month.** The upstream logs for a month are published
+> on or about the 1st of the next, so the data ends with the previous month. The
+> newest day in it is the 1st of the following month and holds only a few hours.
 
 ## Data Access
 
 All shards live as assets on the
 [`current` release](https://github.com/r-observatory/r2u-downloads/releases/tag/current).
-Each run uploads only the shards that changed; the rest remain unchanged.
+Each run uploads only the shards that changed; the rest remain unchanged. The
+files are plain SQLite databases, not compressed. R stops a download after 60
+seconds by default, so raise the limit first, as below.
 
 ### Recent data (last 400 days)
 
 For most use cases this is the only file you need. It contains the rolling
 400-day window of `r2u_downloads_daily` plus the full `r2u_downloads_summary`
-table.
+table. It is about 690 MB; for totals and ranks alone, take the
+[summary](#summary-only) (3 MB).
 
 ```bash
 gh release download current \
@@ -41,13 +47,14 @@ gh release download current \
 ```
 
 ```r
+options(timeout = 3600)
 url <- "https://github.com/r-observatory/r2u-downloads/releases/download/current/r2u-recent.db"
 download.file(url, "r2u-recent.db", mode = "wb")
 
 library(RSQLite)
 con <- dbConnect(SQLite(), "r2u-recent.db")
 
-# Last 30 days of dplyr fetches, summed across dist/arch
+# The newest 30 days of dplyr fetches, summed across dist/arch
 dbGetQuery(con, "
   SELECT date, SUM(count) AS count
   FROM r2u_downloads_daily
@@ -82,7 +89,7 @@ con.close()
 
 ### Per-year archives
 
-Each calendar year has its own shard (history begins September 2022):
+Each calendar year has its own shard (history begins on 2022-05-05):
 
 ```bash
 gh release download current \
@@ -95,19 +102,26 @@ gh release download current \
 ```bash
 gh release download current \
   --repo r-observatory/r2u-downloads \
-  --pattern "r2u-*.db"
+  --pattern "r2u-20*.db"
 ```
 
 To query across years, ATTACH the shards or UNION them (the `package` key is the
-lowercased token, identical across shards, so unions are safe):
+lowercased token, identical across shards, so unions are safe). SQLite attaches
+at most 10 databases at once by default:
 
 ```r
 library(RSQLite)
 con <- dbConnect(SQLite(), ":memory:")
-for (yr in 2022:2026) {
-  shard <- sprintf("r2u-%04d.db", yr)
-  if (file.exists(shard)) dbExecute(con, sprintf("ATTACH '%s' AS y%d", shard, yr))
-}
+years <- 2022:2026
+for (yr in years) dbExecute(con, sprintf("ATTACH 'r2u-%d.db' AS y%d", yr, yr))
+
+# Every day of dplyr fetches, summed across dist/arch
+dbGetQuery(con, paste0(
+  "SELECT date, SUM(count) AS count FROM (",
+  paste0("SELECT * FROM y", years, ".r2u_downloads_daily WHERE package = 'dplyr'",
+         collapse = " UNION ALL "),
+  ") GROUP BY date ORDER BY date"
+))
 ```
 
 ### Summary only
@@ -123,8 +137,8 @@ gh release download current \
 ### Manifest
 
 `manifest.json` lists which shards changed in the most recent run, the upstream
-commit observed, and freshness timestamps (`last_checked`, `last_changed`). It is
-useful for downstream consumers and freshness dashboards.
+commit observed, the first and last day of each shard, and freshness timestamps:
+`last_changed` is the last run that found new logs, `last_checked` the last run.
 
 ```bash
 gh release download current --pattern manifest.json --repo r-observatory/r2u-downloads
@@ -159,7 +173,7 @@ SELECT repo, SUM(count) AS downloads
  GROUP BY repo;
 ```
 
-### arm64 adoption over time (noble only; data starts ~March 2025)
+### arm64 adoption over time (noble and resolute only; data starts ~March 2025)
 
 ```sql
 SELECT date, SUM(CASE WHEN arch = 'arm64' THEN count ELSE 0 END) AS arm64,
@@ -168,6 +182,12 @@ SELECT date, SUM(CASE WHEN arch = 'arm64' THEN count ELSE 0 END) AS arm64,
  GROUP BY date
  ORDER BY date;
 ```
+
+## Updates
+
+The pipeline looks for new logs daily at 06:00 UTC, and finds them about once a
+month, usually on the 1st. See the [manifest](#manifest) for the last change and
+the last day.
 
 ## Schema
 
@@ -183,7 +203,7 @@ is summed together.
 | `package` | TEXT | Lowercased package token (PK part 1) |
 | `date` | TEXT | Date in `YYYY-MM-DD` (PK part 2) |
 | `repo` | TEXT | `cran` or `bioc` (PK part 3) |
-| `dist` | TEXT | Ubuntu codename: `focal`, `jammy`, `noble` (PK part 4) |
+| `dist` | TEXT | Ubuntu codename, as in the log: `focal`, `jammy`, `noble`, `resolute` (PK part 4) |
 | `arch` | TEXT | `all`, `amd64`, or `arm64` (PK part 5) |
 | `count` | INTEGER | Number of `.deb` fetches that day for that combination |
 
@@ -192,7 +212,8 @@ is summed together.
 Aggregated statistics per package, collapsed across repo/dist/arch, rebuilt each
 run. Present in `r2u-recent.db` and `r2u-summary.db`. **Windows are anchored to
 the latest available data date** (not "today"), because the source lags ~1
-month.
+month. That day is the partial one, so `total_30d` covers it and the 30 days
+before it.
 
 | Column | Type | Description |
 |---|---|---|
@@ -203,6 +224,7 @@ month.
 | `rank_30d` / `rank_90d` / `rank_365d` | INTEGER | Rank by the corresponding total |
 | `avg_daily_30d` | REAL | Average daily downloads over 30 days |
 | `trend` | REAL | % change: last 30 days vs prior 30 days (`NULL` when the prior window is empty) |
+| `identity_state` | TEXT | `live` while the package is on CRAN or Bioconductor, `archived` once it has left; `NULL` when the name was not matched |
 
 ## How it works
 
