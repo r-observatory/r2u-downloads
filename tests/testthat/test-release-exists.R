@@ -25,6 +25,8 @@
 test_that("the HTTP status says whether the release exists", {
   .fake_gh("0 HTTP/2.0 200 OK")
   expect_true(.release_exists())
+  .fake_gh("0 HTTP/2 200")
+  expect_true(.release_exists())
   .fake_gh("1 HTTP/2.0 404 Not Found")
   expect_false(.release_exists())
 })
