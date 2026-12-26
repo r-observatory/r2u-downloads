@@ -482,14 +482,34 @@ build_identity_maps <- function(cran_db_path, bioc_db_path) {
     n_bioc    = maps$n_bioc)
 }
 
+# Whether the `current` release exists. A run that took a failed request for "no
+# release" would start over and publish over the history. gh is no help there: it
+# prints "release not found" also when only its first request failed. So the HTTP
+# status decides: 200 is yes, and 404 is no unless gh knows the release as a
+# draft. Anything else is asked again and then stops the run. `gh` takes the
+# arguments and returns list(status, output).
+gh_release_exists <- function(gh, repo = PUBLISH_REPO, tries = 3L, wait = 3) {
+  for (i in seq_len(tries)) {
+    r <- gh(c("api", "-i", sprintf("repos/%s/releases/tags/current", repo)))
+    code <- regmatches(r$output, regexpr("(?<=^HTTP/\\d\\.\\d |^HTTP/\\d )\\d{3}", r$output, perl = TRUE))
+    if (identical(code, "200")) return(TRUE)
+    if (identical(code, "404")) {
+      v <- gh(c("release", "view", "current", "--repo", repo))
+      if (identical(v$status, 0L)) return(TRUE)
+      if (any(grepl("release not found", v$output, fixed = TRUE))) return(FALSE)
+    }
+    if (i < tries) Sys.sleep(wait * i)
+  }
+  stop("could not tell whether the current release exists: gh exited ", r$status, ": ",
+       paste(utils::tail(r$output, 2L), collapse = " "), call. = FALSE)
+}
+
 default_io <- function() {
   list(
-    release_exists = function() {
-      st <- suppressWarnings(system2("gh",
-        c("release", "view", "current", "--repo", PUBLISH_REPO),
-        stdout = FALSE, stderr = FALSE))
-      identical(as.integer(st), 0L)
-    },
+    release_exists = function() gh_release_exists(function(args) {
+      out <- suppressWarnings(system2("gh", args, stdout = TRUE, stderr = TRUE))
+      list(status = as.integer(attr(out, "status") %||% 0L), output = as.character(out))
+    }),
     release_download = function(pattern, dir) {
       # Retry transient failures; a genuinely-absent asset stays non-zero and the
       # caller decides whether that is acceptable (cold release) or fatal.
