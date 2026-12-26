@@ -11,6 +11,12 @@ source(file.path(.r2u_root, "scripts", "helpers.R"))
 .r2u_update <- file.path(.r2u_root, "scripts", "update.R")
 if (file.exists(.r2u_update)) source(.r2u_update)
 
+# The descriptions the scripts write unless a test names others, so that a fault
+# in the real dictionary.csv cannot reach these tests.
+assign("DICTIONARY_CSV", tempfile(fileext = ".csv"), envir = globalenv())
+writeLines(c('"table_name","column_name","description","unit","null_means","source"',
+             '"r2u_downloads_summary","","One row per package.","","",""'), DICTIONARY_CSV)
+
 # Absolute path to a fixture file, e.g. fixture_path("r2u", "r2u_r2u-2026-01.csv.zst").
 fixture_path <- function(...) {
   file.path(.r2u_root, "tests", "testthat", "fixtures", ...)
